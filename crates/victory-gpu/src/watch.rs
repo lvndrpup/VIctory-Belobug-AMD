@@ -4839,6 +4839,8 @@ mod tests {
             if done != Beside::Cannot {
                 return done;
             }
+            // A block that lost its guard is never put beside: fail, not spin.
+            assert!(guards_any(one, BLOCK), "the block lost its guard");
         };
         for round in 1..4 {
             assert_eq!(put(round), Beside::Done);
