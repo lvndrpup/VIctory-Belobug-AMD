@@ -4228,10 +4228,12 @@ mod tests {
             assert!(!g.protected.contains(at / BLOCK) && !g.clean.contains(at / BLOCK));
         }
         assert!(!published(at, at + BLOCK));
-        // SAFETY: our view.
-        unsafe { UnmapViewOfFile(view) };
         drop(changing);
         assert!(!guards().left_alone(at / BLOCK));
+        // Unmapped after the change: an address freed during it would leave
+        // another test's memory put there meanwhile unguarded.
+        // SAFETY: our view.
+        unsafe { UnmapViewOfFile(view) };
     }
 
     /// Memory at an address where blocks were guarded or absent is not
@@ -5321,12 +5323,25 @@ mod many_askers_tests {
                     super::REST_IN_TEST.set(rest);
                     super::PORT_GUARD_IN_TEST.set(port == 1);
                     let mut last = [0u64; VIEWS];
+                    // SAFETY: the pseudo handle of this process.
+                    let process = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+                    // The view is mapped into a placeholder of ours and
+                    // unmapped back into it: until the change that unmaps
+                    // it is done, its blocks are left alone
+                    // (`Guards::changing`), and another test's memory put at
+                    // a freed address meanwhile would be too.
+                    // SAFETY: a placeholder of a page, this thread's alone.
+                    let hole = unsafe {
+                        VirtualAlloc2(process, std::ptr::null(), PAGE, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, std::ptr::null_mut(), 0)
+                    };
+                    assert!(!hole.is_null());
                     for round in 0..300usize {
                         let (page, asked) = (round * 5 % PAGES, round % VIEWS);
                         // SAFETY (all): a view of one page of the section,
                         // this thread's alone.
                         let one = unsafe {
-                            MapViewOfFile(section as _, FILE_MAP_WRITE, 0, (page * PAGE) as u32, PAGE).Value as usize
+                            MapViewOfFile3(section as _, process, hole, (page * PAGE) as u64, PAGE, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, std::ptr::null_mut(), 0)
+                                .Value as usize
                         };
                         assert_ne!(one, 0);
                         super::title_memory_remapped(one, PAGE);
@@ -5340,10 +5355,14 @@ mod many_askers_tests {
                         {
                             let _changing = super::title_memory_remapping();
                             super::title_memory_unmapping(one, PAGE);
-                            unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: one as *mut _ }) };
+                            unsafe {
+                                UnmapViewOfFile2(process, MEMORY_MAPPED_VIEW_ADDRESS { Value: one as *mut _ }, MEM_PRESERVE_PLACEHOLDER)
+                            };
                         }
                         last = [last[asked]; VIEWS];
                     }
+                    // SAFETY: the placeholder, with no view in it.
+                    unsafe { VirtualFree(hole, 0, MEM_RELEASE) };
                 });
             }
             for t in 0..THREADS {
